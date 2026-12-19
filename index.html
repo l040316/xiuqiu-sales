@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>绣球销售汇总 Step6.0</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:10px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f6f7f9;color:#222}h2{margin:6px 0 10px;font-size:20px}.card{background:#fff;border-radius:12px;padding:12px;margin:10px 0;box-shadow:0 1px 4px #0001}.tabs{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px}.tab{flex:0 0 auto;padding:9px 13px;border-radius:999px;background:#e9edf2;border:0;font-size:14px}.tab.active{background:#2f6fed;color:#fff}.row{display:flex;gap:8px;align-items:center;margin:8px 0}.row input,.row select{flex:1;padding:9px;font-size:15px;border:1px solid #ccc;border-radius:8px}.btn{border:0;border-radius:9px;padding:10px 13px;background:#2f6fed;color:#fff;font-size:15px}.btn.gray{background:#6b7280}.btn.red{background:#dc2626}.btn.green{background:#16a34a}.warn{background:#fff7cc;border:1px solid #e6c84c;padding:9px;border-radius:9px;margin:8px 0;font-size:14px}.ok{background:#dcfce7;border:1px solid #86efac;padding:9px;border-radius:9px;margin:8px 0}.muted{color:#666;font-size:13px}.summary{display:flex;flex-direction:column;gap:6px}.summary button{text-align:left;padding:10px;border:1px solid #ddd;background:#fafafa;border-radius:9px}.detail{margin-top:8px;padding-left:12px;border-left:3px solid #2f6fed}.modal{display:none;position:fixed;inset:0;background:#0008;z-index:99;padding:12px;overflow:auto}.modal.show{display:block}.modalbox{background:#fff;border-radius:14px;padding:14px;max-width:720px;margin:20px auto}.lineitem{display:grid;grid-template-columns:1fr 70px 44px;gap:6px;margin:7px 0}.lineitem input,.lineitem select{padding:8px;border:1px solid #ccc;border-radius:7px}.small{font-size:13px}img.preview{max-width:100%;border:1px solid #ddd;border-radius:8px;margin:8px 0}textarea{width:100%;min-height:120px;font-size:13px;padding:8px;border:1px solid #ccc;border-radius:8px}
+</style>
+</head>
+<body>
+<h2>绣球销售汇总 Step6.0</h2>
+<div id="topMsg"></div>
+
+<div class="card">
+  <div class="tabs" id="tabs"></div>
+  <div class="muted">当前：<b id="curName"></b>　小计：<b id="curTotal">0</b> 扎</div>
+  <div class="row">
+    <button class="btn" onclick="openProof(false)">手动校对 / 添加</button>
+    <label class="btn green" style="display:inline-block;text-align:center">
+      上传截图自动识别
+      <input type="file" id="file" accept="image/*" style="display:none" onchange="onPick(event)">
+    </label>
+    <button class="btn gray" onclick="exportBackup()">导出备份</button>
+    <label class="btn gray" style="display:inline-block;text-align:center">导入备份<input type="file" accept="application/json" style="display:none" onchange="importBackup(event)"></label>
+    <button class="btn red" onclick="clearCurrent()">清空当前</button>
+  </div>
+  <div id="status" class="muted">还没有选择图片。首次识别要下载中文包，请耐心等待。</div>
+</div>
+
+<div class="card">
+  <b>各颜色总扎数（从高到低）</b>
+  <div id="summary" class="summary" style="margin-top:8px"></div>
+</div>
+
+<div class="card">
+  <b id="detailTitle">明细</b>
+  <div id="detail"></div>
+</div>
+
+<div class="modal" id="proofModal">
+  <div class="modalbox">
+    <h3 id="proofTitle">校对</h3>
+    <div id="ocrState" class="muted"></div>
+    <img id="proofImg" class="preview" alt="">
+    <div class="row">
+      <button class="btn" onclick="addLine()">+ 增加一行</button>
+      <button class="btn gray" onclick="reOcr()">重新识别</button>
+    </div>
+    <div id="lines"></div>
+    <details>
+      <summary class="small">查看 OCR 原文 / 粘贴备用</summary>
+      <textarea id="ocrRaw" placeholder="识别原文会显示在这里"></textarea>
+      <div class="row"><button class="btn gray" onclick="parsePasted()">解析下面文字填入</button></div>
+    </details>
+    <div class="row" style="margin-top:12px">
+      <button class="btn green" onclick="saveProof()">确认保存并覆盖</button>
+      <button class="btn red" onclick="closeProof()">取消</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SELLERS = ["花亿朵","鲁西","禧朵","宇间"];
+const COLORS = ["绣球·浅粉色","绣球·深粉色","绣球·天粉色","绣球·海粉色","绣球·浅蓝色","绣球·深蓝色","绣球·天蓝色","绣球·海蓝色","绣球·海蓝紫","绣球·海粉紫","绣球·浅紫色","绣球·紫色","绣球·白色"];
+const KEY = "xiuqiu_sales_step60";
+let data = load();
+let current = 0;
+let pendingImg = "";
+let worker = null;
+let ocrBusy = false;
+
+function load(){
+  try{
+    const raw = localStorage.getItem(KEY);
+    if(raw) return JSON.parse(raw);
+  }catch(e){ topMsg("本地存储读取失败："+e.message, true); }
+  return SELLERS.map(()=>[]);
+}
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(data)); }
+  catch(e){ topMsg("保存失败："+e.message, true); }
+}
+function topMsg(t, bad){
+  const el = document.getElementById("topMsg");
+  el.innerHTML = '<div class="'+(bad?"warn":"ok")+'">'+t+'</div>';
+  setTimeout(()=>el.innerHTML="", 4000);
+}
+function renderTabs(){
+  const t = document.getElementById("tabs");
+  t.innerHTML = "";
+  SELLERS.forEach((name,i)=>{
+    const b = document.createElement("button");
+    b.className = "tab"+(i===current?" active":"");
+    b.textContent = name;
+    b.onclick = ()=>{ current=i; render(); };
+    t.appendChild(b);
+  });
+}
+function render(){
+  renderTabs();
+  document.getElementById("curName").textContent = SELLERS[current];
+  const rows = data[current] || [];
+  document.getElementById("curTotal").textContent = rows.reduce((s,r)=>s+(+r.qty||0),0);
+  const map = {};
+  rows.forEach(r=>{ map[r.color] = (map[r.color]||0)+(+r.qty||0); });
+  const arr = Object.entries(map).sort((a,b)=>b[1]-a[1]);
+  const sum = document.getElementById("summary");
+  sum.innerHTML = "";
+  if(!arr.length) sum.innerHTML = '<div class="muted">暂无数据</div>';
+  arr.forEach(([c,q])=>{
+    const btn = document.createElement("button");
+    btn.innerHTML = c+"　<b>"+q+"</b>";
+    btn.onclick = ()=>{
+      const d = document.getElementById("detail");
+      const sub = rows.filter(r=>r.color===c).sort((a,b)=>a.grade.localeCompare(b.grade));
+      d.innerHTML = sub.map(r=>'<div>'+r.color+' '+r.grade+'级：'+r.qty+' 扎</div>').join("");
+      document.getElementById("detailTitle").textContent = "明细："+c;
+    };
+    sum.appendChild(btn);
+  });
+  const detail = document.getElementById("detail");
+  if(!arr.length) detail.innerHTML = "";
+}
+function onPick(e){
+  const f = e.target.files[0];
+  if(!f) return;
+  const rd = new FileReader();
+  rd.onload = ()=>{
+    pendingImg = rd.result;
+    document.getElementById("proofImg").src = pendingImg;
+    openProof(true);
+    runOcr();
+  };
+  rd.readAsDataURL(f);
+  e.target.value = "";
+}
+function openProof(isNew){
+  document.getElementById("proofTitle").textContent = "校对："+SELLERS[current];
+  document.getElementById("proofModal").classList.add("show");
+  if(isNew) setLines([]);
+  else setLines((data[current]||[]).map(r=>({...r})));
+}
+function closeProof(){ document.getElementById("proofModal").classList.remove("show"); }
+function setLines(arr){
+  const box = document.getElementById("lines");
+  box.innerHTML = "";
+  arr.forEach(r=>addLine(r));
+  if(!arr.length) addLine();
+}
+function addLine(r){
+  const box = document.getElementById("lines");
+  const d = document.createElement("div");
+  d.className = "lineitem";
+  const c = document.createElement("select");
+  c.innerHTML = COLORS.map(x=>'<option '+(x=== (r&&r.color)?"selected":"")+'>'+x+'</option>').join("");
+  const g = document.createElement("select");
+  g.innerHTML = ["A","B","C"].map(x=>'<option '+(x===(r&&r.grade)?"selected":"")+'>'+x+'</option>').join("");
+  const q = document.createElement("input");
+  q.type = "number"; q.min = "0"; q.value = r ? r.qty : ""; q.placeholder = "扎数";
+  const del = document.createElement("button");
+  del.className = "btn red"; del.textContent = "×"; del.onclick = ()=>d.remove();
+  d.append(c,g,q,del);
+  box.appendChild(d);
+}
+function collectLines(){
+  return [...document.querySelectorAll("#lines .lineitem")].map(d=>{
+    const ss = d.querySelectorAll("select");
+    const q = d.querySelector("input");
+    return { color: ss[0].value, grade: ss[1].value, qty: parseInt(q.value||"0",10)||0 };
+  }).filter(r=>r.qty>0);
+}
+function saveProof(){
+  data[current] = collectLines();
+  save(); render(); closeProof();
+  topMsg("已保存并覆盖："+SELLERS[current]);
+}
+async function getWorker(){
+  if(worker) return worker;
+  if(!window.Tesseract) throw new Error("Tesseract 主库没有加载成功，请检查网络后刷新");
+  setOcr("正在加载识别引擎和中文包，第一次会慢一些…");
+  worker = await Tesseract.createWorker("chi_sim+eng", 1, {
+    workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+    corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.0/tesseract-core-simd-lstm.wasm.js",
+    langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@4.0.0_best_int",
+    gzip: true,
+    logger: m=>{
+      if(m.status) setOcr(m.status + (m.progress? " "+Math.round(m.progress*100)+"%":""));
+    }
+  });
+  return worker;
+}
+async function runOcr(){
+  if(ocrBusy || !pendingImg) return;
+  ocrBusy = true;
+  try{
+    const w = await getWorker();
+    setOcr("正在识别图片…");
+    const { data } = await w.recognize(pendingImg);
+    document.getElementById("ocrRaw").value = data.text || "";
+    const rows = parseText(data.text || "");
+    setLines(rows);
+    setOcr(rows.length ? "识别出 "+rows.length+" 行，请核对后保存。" : "没有自动匹配到行，可在下面粘贴原文或手动添加。");
+  }catch(err){
+    setOcr("自动识别失败："+err.message+"；可手动添加，或把原文粘贴到下面。");
+  }finally{
+    ocrBusy = false;
+  }
+}
+function reOcr(){ if(pendingImg) runOcr(); else setOcr("请先上传截图。"); }
+function parsePasted(){
+  const rows = parseText(document.getElementById("ocrRaw").value);
+  setLines(rows);
+  setOcr("解析出 "+rows.length+" 行。");
+}
+function normalize(s){ return (s||"").replace(/\s+/g,""); }
+function matchColor(line){
+  const n = normalize(line);
+  const sorted = [...COLORS].sort((a,b)=>b.length-a.length);
+  for(const c of sorted){
+    const short = c.replace("绣球·","");
+    if(n.includes(short)) return c;
+  }
+  return null;
+}
+function parseText(text){
+  const out = [];
+  (text||"").split(/\r?\n/).forEach(raw=>{
+    const line = raw.trim();
+    if(!line) return;
+    if(/销售统计|搜索|品种|等级|销售数量|没有更多|今日/.test(line)) return;
+    const color = matchColor(line);
+    if(!color) return;
+    const gm = line.match(/([ABC])\s*级/i);
+    if(!gm) return;
+    const nums = line.match(/\d+/g);
+    if(!nums || !nums.length) return;
+    const qty = parseInt(nums[nums.length-1],10);
+    if(!qty) return;
+    out.push({ color, grade: gm[1].toUpperCase(), qty });
+  });
+  return out;
+}
+function setOcr(t){
+  document.getElementById("ocrState").textContent = t;
+  document.getElementById("status").textContent = t;
+}
+function clearCurrent(){
+  if(confirm("确定清空 "+SELLERS[current]+" 的全部数据？")){
+    data[current] = []; save(); render();
+  }
+}
+function exportBackup(){
+  const blob = new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "绣球销售备份_step60.json";
+  a.click();
+}
+function importBackup(e){
+  const f = e.target.files[0]; if(!f) return;
+  const rd = new FileReader();
+  rd.onload = ()=>{
+    try{ data = JSON.parse(rd.result); if(data.length!==4) throw new Error("格式不对"); save(); render(); topMsg("导入成功"); }
+    catch(err){ topMsg("导入失败："+err.message, true); }
+  };
+  rd.readAsText(f);
+  e.target.value = "";
+}
+render();
+</script>
+</body>
+</html>
